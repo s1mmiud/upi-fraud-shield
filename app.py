@@ -13,6 +13,7 @@ from fraudshield.features import FEATURES
 from fraudshield.model import REVIEW_COST, evaluate, explain
 from fraudshield.reasons import describe
 from fraudshield.simulate import CITIES, UPI_LIMIT
+from train import main as train_model
 
 ART = Path(__file__).parent / "artifacts"
 BLUE, RED, INK, GRID = "#257de0", "#dc3c3d", "#666666", "#e7e7e7"
@@ -22,8 +23,10 @@ TYPES = {"account_takeover": "Account takeover", "collect_scam": "Collect reques
 st.set_page_config(page_title="UPI Fraud Shield", page_icon="🛡️", layout="wide")
 
 
-@st.cache_resource
+@st.cache_resource(show_spinner="Getting the model ready. The first launch trains it, which takes about a minute.")
 def load():
+    if not (ART / "bundle.joblib").exists():
+        train_model()
     return joblib.load(ART / "bundle.joblib"), json.loads((ART / "report.json").read_text(encoding="utf-8"))
 
 
@@ -71,10 +74,6 @@ def show_reasons(x):
         st.caption("Each bar shows how the score changes when that one factor is set to a normal value. "
                    "Factors overlap, so the bars do not add up to the total.")
 
-
-if not (ART / "bundle.joblib").exists():
-    st.error("No trained model found. Run `python train.py` first, then reload this page.")
-    st.stop()
 
 bundle, report = load()
 held, held_X = bundle["held"], bundle["held_features"]

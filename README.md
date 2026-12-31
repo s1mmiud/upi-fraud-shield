@@ -35,11 +35,11 @@ For gradient boosting, the 95% ranges are 91% to 98% for fraud caught and 60% to
 ```powershell
 python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
-.venv\Scripts\python train.py
 .venv\Scripts\python -m streamlit run app.py
 ```
 
-Run the tests with `.venv\Scripts\python -m pytest`.
+The first launch trains the model, which takes about a minute. To retrain and print the full results, run
+`.venv\Scripts\python train.py`. Run the tests with `.venv\Scripts\python -m pytest`.
 
 ## How it works
 
