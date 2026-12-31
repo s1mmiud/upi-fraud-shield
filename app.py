@@ -10,13 +10,13 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from fraudshield.features import FEATURES
+from fraudshield.look import ARROW, CSS, GATE, GRID, INK, SHIELD, SOFT, drawing
 from fraudshield.model import REVIEW_COST, evaluate, explain
 from fraudshield.reasons import describe
 from fraudshield.simulate import CITIES, UPI_LIMIT
 from train import main as train_model
 
 ART = Path(__file__).parent / "artifacts"
-BLUE, RED, INK, GRID = "#257de0", "#dc3c3d", "#666666", "#e7e7e7"
 TYPES = {"account_takeover": "Account takeover", "collect_scam": "Collect request scam",
          "impersonation": "Impersonation scam", "low_and_slow": "Small repeated theft", "": "Not fraud"}
 
@@ -28,6 +28,15 @@ def load():
     if not (ART / "bundle.joblib").exists():
         train_model()
     return joblib.load(ART / "bundle.joblib"), json.loads((ART / "report.json").read_text(encoding="utf-8"))
+
+
+@st.cache_data
+def cost_curve(cutoff):
+    """Test results at a range of cutoffs. Cached because it is slow and never changes."""
+    held = load()[0]["held"]
+    y, s, amt = held["is_fraud"].to_numpy(), held["score"].to_numpy(), held["amount"].to_numpy()
+    grid = np.unique(np.append(np.quantile(s, np.linspace(0.9, 0.9995, 120)), cutoff))
+    return grid, [evaluate(y, s, amt, g) for g in grid]
 
 
 def rupees(x):
@@ -43,10 +52,23 @@ def rupees(x):
 
 def style(fig, height, x_title=None, y_title=None):
     fig.update_layout(height=height, margin=dict(l=8, r=8, t=8, b=8), showlegend=False,
-                      plot_bgcolor="#ffffff", paper_bgcolor="#ffffff", font=dict(color=INK, size=13), bargap=0.35)
+                      plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)",
+                      font=dict(color=INK, size=13, family="Source Code Pro, monospace"), bargap=0.35)
     fig.update_xaxes(title=x_title, gridcolor=GRID, zeroline=False, automargin=True)
     fig.update_yaxes(title=y_title, gridcolor=GRID, zeroline=False, automargin=True)
     return fig
+
+
+def row(title, text):
+    """A setting: its name and meaning on the left, its control on the right."""
+    words, control = st.columns([1, 1], vertical_alignment="center")
+    words.markdown(f"**{title}**  \n{text}")
+    return control
+
+
+def choice(title, text, options, start, key):
+    with row(title, text):
+        return st.radio(title, options, start, horizontal=True, key=key, label_visibility="collapsed", width="stretch")
 
 
 def show_reasons(x):
@@ -67,11 +89,11 @@ def show_reasons(x):
         top = effect[effect.abs() > 0.02]
         top = top.reindex(top.abs().sort_values(ascending=False).index).head(8)[::-1]
         fig = go.Figure(go.Bar(x=top.values, y=[FEATURES[n] for n in top.index], orientation="h",
-                               marker=dict(color=[RED if v > 0 else BLUE for v in top.values], cornerradius=4),
+                               marker=dict(color=[INK if v > 0 else SOFT for v in top.values], cornerradius=4),
                                hovertemplate="%{y}<br>%{x:+.2f}<extra></extra>"))
-        st.plotly_chart(style(fig, 300, "Change in risk score (log-odds). Red raises risk, blue lowers it."),
+        st.plotly_chart(style(fig, 300, "Change in risk score (log-odds)"),
                         theme=None, width="stretch")
-        st.caption("Each bar shows how the score changes when that one factor is set to a normal value. "
+        st.caption("Dark bars raise the risk and pale bars lower it. Each bar shows how the score changes when that one factor is set to a normal value. "
                    "Factors overlap, so the bars do not add up to the total.")
 
 
@@ -79,8 +101,9 @@ bundle, report = load()
 held, held_X = bundle["held"], bundle["held_features"]
 cutoff = report["cutoff"]
 
-st.title("UPI Fraud Shield")
-st.caption("Scores each UPI payment for fraud before it goes through, and says why. All customers and payments are simulated.")
+st.html(CSS)
+st.html(f'<div class="hero">{drawing(SHIELD, 96)}<h1>UPI Fraud Shield</h1><p>Scores each UPI payment for fraud before it '
+        'goes through, and says why. All customers and payments are simulated.</p></div>')
 alerts_tab, check_tab, results_tab = st.tabs(["Alerts", "Check a payment", "How well it works"])
 
 with alerts_tab:
@@ -115,38 +138,41 @@ with check_tab:
         "Collect request from a stranger": dict(amount=5000, hour=14, payee=1, device=0, city=0, collect=True),
         "Large payment to a new person": dict(amount=25000, hour=12, payee=1, device=0, city=0, collect=False),
     }
-    left, right = st.columns(2, gap="large")
+    left, right = st.columns([3, 2], gap="large")
     with left:
         ex = examples[st.selectbox("Start from an example", list(examples))]
         key = "-".join(map(str, ex.values()))  # new example, fresh widgets
         people = sorted(k for k, s in bundle["store"].senders.items() if s["n"] >= 40)
-        sender = st.selectbox("Customer", people)
+        with row("Customer", "Everyone has their own habits"):
+            sender = st.selectbox("Customer", people, label_visibility="collapsed")
         history = bundle["store"].senders[sender]
-        st.caption(f"Has made {history['n']} payments, typically around "
-                   f"{rupees(np.exp(history['log_sum'] / history['n']))}.")
-        amount = st.number_input("Amount (₹)", 1, UPI_LIMIT, ex["amount"], key=f"a{key}")
-        hour = st.slider("Hour of day", 0, 23, ex["hour"], key=f"h{key}")
-        payee = st.radio("Payee", ["Paid before", "New UPI ID"], ex["payee"], horizontal=True, key=f"p{key}")
-        device = st.radio("Phone", ["Usual phone", "New phone"], ex["device"], horizontal=True, key=f"d{key}")
-        city = st.radio("City", ["Usual city", "New city"], ex["city"], horizontal=True, key=f"c{key}")
-        collect = st.checkbox("This is a collect request the customer approved", ex["collect"], key=f"q{key}")
+        with row("Amount", f"Usually sends about {rupees(np.exp(history['log_sum'] / history['n']))}"):
+            amount = st.number_input("Amount (₹)", 1, UPI_LIMIT, ex["amount"], key=f"a{key}", label_visibility="collapsed")
+        with row("Hour", "On a 24-hour clock"):
+            hour = st.slider("Hour of day", 0, 23, ex["hour"], key=f"h{key}", label_visibility="collapsed")
+        payee = choice("Payee", "Paid them before?", ["Known", "New"], ex["payee"], f"p{key}")
+        device = choice("Phone", "Which phone is it sent from?", ["Usual", "New"], ex["device"], f"d{key}")
+        city = choice("City", "Where is the customer?", ["Usual", "New"], ex["city"], f"c{key}")
+        collect = choice("Collect request", "Did the payee ask for the money?", ["No", "Yes"], int(ex["collect"]), f"q{key}")
     known_payee = sorted(history["payees"])[0]
     payment = {
-        "day": np.floor(bundle["end_day"]) + 1 + hour / 24, "sender": sender, "amount": float(amount),
-        "payee": known_payee if payee == "Paid before" else "BRAND-NEW",
-        "payee_is_merchant": int(payee == "Paid before" and known_payee.startswith("M")),
-        "is_collect": int(collect),
-        "device": list(history["devices"])[-1] if device == "Usual phone" else "NEW-PHONE",
-        "city": sorted(history["cities"])[0] if city == "Usual city"
+        "day": np.floor(bundle["end_day"]) + 1 + (hour + 0.01) / 24,  # avoid rounding to the hour before
+        "sender": sender, "amount": float(amount),
+        "payee": known_payee if payee == "Known" else "BRAND-NEW",
+        "payee_is_merchant": int(payee == "Known" and known_payee.startswith("M")),
+        "is_collect": int(collect == "Yes"),
+        "device": list(history["devices"])[-1] if device == "Usual" else "NEW-PHONE",
+        "city": sorted(history["cities"])[0] if city == "Usual"
         else next((c for c in CITIES if c not in history["cities"]), "Elsewhere"),
     }
     x = pd.DataFrame([bundle["store"].compute(payment)], columns=list(FEATURES))
     risk = float(bundle["model"].predict_proba(x)[0, 1])
     with right:
-        if risk >= cutoff:
-            st.error(f"**Hold for review.** Risk {risk:.3f} is at or above the cutoff of {cutoff:.3f}.", icon="⛔")
-        else:
-            st.success(f"**Let it through.** Risk {risk:.3f} is below the cutoff of {cutoff:.3f}.", icon="✅")
+        held_now = risk >= cutoff
+        with st.container(key="held" if held_now else "passed"):
+            st.html(drawing(GATE if held_now else ARROW, 64, "#ffffff" if held_now else INK))
+            st.subheader("Hold for review" if held_now else "Let it through")
+            st.markdown(f"Risk {risk:.3f}. Payments are held from {cutoff:.3f}.")
         show_reasons(x)
 
 with results_tab:
@@ -162,9 +188,7 @@ with results_tab:
     cols[3].metric("Genuine payments held", f"{chosen['false_alarm_rate']:.2%}")
 
     st.subheader("Choose how strict to be")
-    y, s, amt = held["is_fraud"].to_numpy(), held["score"].to_numpy(), held["amount"].to_numpy()
-    grid = np.unique(np.append(np.quantile(s, np.linspace(0.9, 0.9995, 120)), cutoff))
-    curve = [evaluate(y, s, amt, g) for g in grid]
+    grid, curve = cost_curve(cutoff)
     share = [m["alerts"] / len(held) for m in curve]
     start = int(np.abs(grid - cutoff).argmin())
     left, right = st.columns([2, 3], gap="large")
@@ -179,29 +203,28 @@ with results_tab:
                    "chosen on earlier data. This view uses test data, so use it to explore, not to pick a cutoff.")
     with right:
         fig = go.Figure(go.Scatter(x=share, y=[c["cost"] for c in curve], mode="lines",
-                                   line=dict(color=BLUE, width=2), customdata=[rupees(c["cost"]) for c in curve],
+                                   line=dict(color=INK, width=2), customdata=[rupees(c["cost"]) for c in curve],
                                    hovertemplate="%{x:.2%} held<br>%{customdata} total cost<extra></extra>"))
         fig.add_trace(go.Scatter(x=[share[i]], y=[m["cost"]], mode="markers", hoverinfo="skip",
-                                 marker=dict(size=12, color=BLUE, line=dict(color="#ffffff", width=2))))
+                                 marker=dict(size=12, color=INK, line=dict(color="#dedede", width=2))))
         fig = style(fig, 300, "Share of payments held", "Total cost (₹)")
         fig.update_xaxes(tickformat=".0%")
         fig.update_yaxes(rangemode="tozero")
         st.plotly_chart(fig, theme=None, width="stretch")
 
-    left, right = st.columns([2, 3], gap="large")
-    with left:
+    with st.container():
         st.subheader("Caught, by type of fraud")
         by = pd.DataFrame(report["recall_by_type"]).T.sort_values("recall")
         fig = go.Figure(go.Bar(x=by["recall"], y=[f"{TYPES[t]} ({int(n)})" for t, n in by["payments"].items()],
-                               orientation="h", marker=dict(color=BLUE, cornerradius=4),
+                               orientation="h", marker=dict(color=INK, cornerradius=4),
                                text=[f"{v:.0%}" for v in by["recall"]], textposition="outside", cliponaxis=False,
                                hovertemplate="%{y}<br>%{x:.0%} caught<extra></extra>"))
         fig = style(fig, 260)
         fig.update_yaxes(showgrid=False)
-        fig.update_xaxes(range=[0, 1.45], tickformat=".0%", tickvals=[0, .25, .5, .75, 1])
+        fig.update_xaxes(range=[0, 1.12], visible=False)
         st.plotly_chart(fig, theme=None, width="stretch")
         st.caption("Number of test payments in brackets.")
-    with right:
+    with st.container():
         st.subheader("Compared with simpler methods")
         st.dataframe(pd.DataFrame([{
             "Method": name, "PR-AUC": f"{r['test']['pr_auc']:.2f}", "Caught": f"{r['test']['recall']:.0%}",
@@ -209,4 +232,5 @@ with results_tab:
         } for name, r in report["results"].items()]), hide_index=True, width="stretch")
         st.caption(f"The app uses {report['chosen'].lower()}, picked on validation data. PR-AUC measures how well fraud "
                    "is ranked above genuine payments; 1.0 is perfect. Real alerts is the share of alerts that are fraud.")
-    st.info("These numbers come from simulated payments. They show the method works, not how it would perform at a real bank.")
+    with st.container(key="note"):
+        st.markdown("These numbers come from simulated payments. They show the method works, not how it would perform at a real bank.")
